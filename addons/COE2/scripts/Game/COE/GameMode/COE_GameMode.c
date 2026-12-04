@@ -127,6 +127,21 @@ class COE_GameMode : SCR_BaseGameMode
 	protected KSC_CountdownAreaTriggerTask m_ExfilTask;
 	
 	protected const float MAIN_BASE_RANGE = 25;
+
+	// --- WDG & DRO ---
+	protected ref COE_WDG_Config m_pWDGConfig = new COE_WDG_Config();
+	protected bool m_bWDG_SaveScheduled = false;
+
+	[RplProp(onRplName: "OnWDGConfigReplicated")]
+	protected string m_sWDGConfigJson;
+
+	[RplProp(), Attribute(defvalue: "true", desc: "Masquer le grand cercle rouge global d'AO pendant l'exécution pour n'afficher que les cercles de recherche DRO.", category: "DRO Search Zones")]
+	protected bool m_bDRO_HideGlobalAOCircleDuringExecution = true;
+
+	[Attribute(desc: "Prefabs d'objets de renseignement physiques placés dans les bâtiments/tentes de l'AO.", params: "et", category: "DRO Search Zones")]
+	protected ref array<ResourceName> m_aDRO_IntelPrefabs;
+
+	protected static const ResourceName DRO_DEFAULT_INTEL_PREFAB = "{1B7510AB757046FA}Prefabs/DRO/COE_DRO_IntelFolder.et";
 		
 	//------------------------------------------------------------------------------------------------
 	void COE_GameMode(IEntitySource src, IEntity parent)
@@ -213,6 +228,11 @@ class COE_GameMode : SCR_BaseGameMode
 		int playerID = SCR_PlayerController.GetLocalPlayerId();
 		if (playerID > 0)
 			GetGame().GetPlayerManager().GivePlayerRole(playerID, EPlayerRole.COE_COMMANDER);
+
+		// Initialize and replicate WDG config
+		if (m_pWDGConfig)
+			m_pWDGConfig.LoadFromFile();
+		WDG_SyncConfigFromInstance();
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -632,7 +652,13 @@ class COE_GameMode : SCR_BaseGameMode
 			pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
 		}
 		
+		if (!m_pFactionManager || m_eCOE_CurrentState == COE_EGameModeState.INTERMISSION)
+			return;
+
 		m_ExfilTask = KSC_CountdownAreaTriggerTask.Cast(KSC_GameTools.SpawnPrefab(m_sExfilTaskPrefabName, pos));
+		if (!m_ExfilTask)
+			return;
+
 		m_ExfilTask.SetParams(m_pFactionManager.GetPlayerFaction(), 30);
 		SCR_Task.GetOnTaskStateChanged().Insert(OnExfilStateChanged);
 	}
@@ -679,12 +705,25 @@ class COE_GameMode : SCR_BaseGameMode
 	void SetAORadius(float radius)
 	{
 		m_fAORadius = radius;
+
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+		{
+			cfg.m_fDRO_InitialSearchRadius = radius;
+			if (Replication.IsServer())
+				WDG_ScheduleSaveAndSyncConfig();
+		}
+
 		Replication.BumpMe();
 	}
 	
 	//------------------------------------------------------------------------------------------------
 	float GetAORadius()
 	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg && cfg.m_fDRO_InitialSearchRadius > 0)
+			return cfg.m_fDRO_InitialSearchRadius;
+
 		return m_fAORadius;
 	}
 	
@@ -890,11 +929,16 @@ class COE_GameMode : SCR_BaseGameMode
 			if (ao && !ao.AreAllTasksFinished())
 				return;
 		}
-		
+
+		if (!m_aExfilMarkers || m_aExfilMarkers.IsEmpty() || !m_aExfilMarkers[0])
+			return;
+
 		int markerPos[2];
 		m_aExfilMarkers[0].GetWorldPos(markerPos);
 		vector pos = Vector(markerPos[0], 0, markerPos[1]);
-		CreateExfilTask(pos);
+
+		// Différer CreateExfilTask d'une frame pour éviter un appel récursif sur SCR_Task.GetOnTaskStateChanged()
+		GetGame().GetCallqueue().CallLater(CreateExfilTask, 0, false, pos);
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -923,5 +967,278 @@ class COE_GameMode : SCR_BaseGameMode
 		super.OnPlayerDisconnected(playerId, cause, timeout);
 		m_aCommanderPlayerIDs.RemoveItem(playerId);
 		Replication.BumpMe();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	// WDG Config & DRO Search Zones
+	//------------------------------------------------------------------------------------------------
+	COE_WDG_Config GetWDGConfig()
+	{
+		return m_pWDGConfig;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	void WDG_SyncConfigFromInstance()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (!cfg)
+			return;
+
+		m_fAORadius = cfg.m_fDRO_InitialSearchRadius;
+		m_sWDGConfigJson = cfg.SerializeToJson();
+		Replication.BumpMe();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	void WDG_ScheduleSaveAndSyncConfig()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		// Synchronise immédiatement l'état répliqué avant le clamp/sauvegarde différé en fin de frame
+		WDG_SyncConfigFromInstance();
+
+		if (m_bWDG_SaveScheduled)
+			return;
+
+		m_bWDG_SaveScheduled = true;
+		GetGame().GetCallqueue().CallLater(WDG_SaveAndSyncConfig, 0, false);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void WDG_SaveAndSyncConfig()
+	{
+		m_bWDG_SaveScheduled = false;
+		if (!Replication.IsServer())
+			return;
+
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (!cfg)
+			return;
+
+		cfg.ClampValues();
+		cfg.SaveToFile();
+		WDG_SyncConfigFromInstance();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	void WDG_RequestApplyConfig(string configJson)
+	{
+		if (Replication.IsServer())
+		{
+			COE_WDG_Config.GetInstance().ApplyConfigServer(configJson);
+			return;
+		}
+
+		Rpc(RpcAsk_ApplyWDGConfig, configJson);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	[RplRpc(RplChannel.Reliable, RplRcver.Server)]
+	protected void RpcAsk_ApplyWDGConfig(string configJson)
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			cfg.ApplyConfigServer(configJson);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void OnWDGConfigReplicated()
+	{
+		if (Replication.IsServer() || m_sWDGConfigJson.IsEmpty())
+			return;
+
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg && cfg.DeserializeFromJson(m_sWDGConfigJson))
+			m_fAORadius = cfg.m_fDRO_InitialSearchRadius;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetEffectiveInitialSearchRadius()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg && cfg.m_fDRO_InitialSearchRadius > 0)
+			return cfg.m_fDRO_InitialSearchRadius;
+
+		return m_fAORadius;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetMinSearchRadius()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_MinSearchRadius;
+
+		return 40.0;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetRadiusReductionFactor()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_RadiusReductionFactor;
+
+		return 0.40;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetPhysicalIntelBonusReduction()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_PhysicalIntelBonusReduction;
+
+		return 0.15;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	bool DRO_PinpointAtMinRadius()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_bDRO_PinpointAtMinRadius;
+
+		return false;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetCorpseIntelChance()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_CorpseIntelChance;
+
+		return 0.20;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	int DRO_GetPhysicalIntelCountMin()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_iDRO_PhysicalIntelCountMin;
+
+		return 2;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	int DRO_GetPhysicalIntelCountMax()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_iDRO_PhysicalIntelCountMax;
+
+		return 4;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetVisualConfirmDistance()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_VisualConfirmDistance;
+
+		return 50.0;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetVisualConfirmVehicleDistance()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_VisualConfirmVehicleDistance;
+
+		return 90.0;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	float DRO_GetFleeExpandFactor()
+	{
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+			return cfg.m_fDRO_FleeExpandFactor;
+
+		return 1.5;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	bool DRO_HideGlobalAOCircleDuringExecution()
+	{
+		return m_bDRO_HideGlobalAOCircleDuringExecution;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	ResourceName DRO_GetRandomIntelPrefab()
+	{
+		if (!m_aDRO_IntelPrefabs || m_aDRO_IntelPrefabs.IsEmpty())
+			return DRO_DEFAULT_INTEL_PREFAB;
+
+		return m_aDRO_IntelPrefabs.GetRandomElement();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Diffuse une notification HUD à tous les joueurs de la faction alliée.
+	void DRO_BroadcastFactionNotification(string message)
+	{
+		if (!Replication.IsServer() || message.IsEmpty())
+			return;
+
+		RpcDo_DRO_NotifyFaction(message);
+		Rpc(RpcDo_DRO_NotifyFaction, message);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Envoie une notification HUD uniquement au joueur ciblé.
+	void DRO_NotifyPlayerEntity(IEntity playerEntity, string message)
+	{
+		if (!Replication.IsServer() || !playerEntity || message.IsEmpty())
+			return;
+
+		int playerId = GetGame().GetPlayerManager().GetPlayerIdFromControlledEntity(playerEntity);
+		if (playerId <= 0)
+			return;
+
+		RpcDo_DRO_NotifyPlayer(playerId, message);
+		Rpc(RpcDo_DRO_NotifyPlayer, playerId, message);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	[RplRpc(RplChannel.Reliable, RplRcver.Broadcast)]
+	protected void RpcDo_DRO_NotifyFaction(string message)
+	{
+		if (System.IsConsoleApp())
+			return;
+
+		COE_FactionManager factionManager = COE_FactionManager.Cast(GetGame().GetFactionManager());
+		if (!factionManager)
+			return;
+
+		Faction localFaction = SCR_FactionManager.SGetLocalPlayerFaction();
+		if (localFaction && factionManager.GetPlayerFaction() && localFaction != factionManager.GetPlayerFaction())
+			return;
+
+		SCR_PopUpNotification popup = SCR_PopUpNotification.GetInstance();
+		if (popup)
+			popup.PopupMsg(message, prio: SCR_ECampaignPopupPriority.TASK_DONE);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	[RplRpc(RplChannel.Reliable, RplRcver.Broadcast)]
+	protected void RpcDo_DRO_NotifyPlayer(int targetPlayerId, string message)
+	{
+		if (System.IsConsoleApp())
+			return;
+
+		if (SCR_PlayerController.GetLocalPlayerId() != targetPlayerId)
+			return;
+
+		SCR_PopUpNotification popup = SCR_PopUpNotification.GetInstance();
+		if (popup)
+			popup.PopupMsg(message, prio: SCR_ECampaignPopupPriority.DEFAULT);
 	}
 }

@@ -1,0 +1,21 @@
+GenericEntity : "{6D56FED1E55A8F84}Prefabs/Items/Misc/IntelligenceFolder_E_01/IntelligenceFolder_E_01.et" {
+ ID "508AB2013EEE1E00"
+ components {
+  COE_DRO_IntelObjectComponent "{6B08D6B0EC6283DF}" {
+  }
+  ActionsManagerComponent "{508AB5952B584B2E}" {
+   additionalActions {
+    SCR_PickUpItemAction "{51EC842E3A187379}" {
+     ParentContextList {
+     }
+     VisibilityRange 0
+    }
+    COE_DRO_CollectIntelAction "{6B08D3C0EAAB0D1D}" {
+     ParentContextList {
+      "default"
+     }
+    }
+   }
+  }
+ }
+}

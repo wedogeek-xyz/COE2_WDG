@@ -1,0 +1,17 @@
+MetaFileClass {
+ Name "{FC5A44E238E15758}Configs/Editor/AttributeCategories/WDG_DRO.conf"
+ Configurations {
+  CONFResourceClass PC {
+  }
+  CONFResourceClass XBOX_ONE : PC {
+  }
+  CONFResourceClass XBOX_SERIES : PC {
+  }
+  CONFResourceClass PS4 : PC {
+  }
+  CONFResourceClass HEADLESS : PC {
+  }
+  CONFResourceClass PS5 : PC {
+  }
+ }
+}

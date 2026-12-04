@@ -1,0 +1,17 @@
+MetaFileClass {
+ Name "{1B7510AB757046FA}Prefabs/Items/Misc/IntelligenceFolder_E_01/COE_DRO_IntelFolder.et"
+ Configurations {
+  EntityTemplateResourceClass PC {
+  }
+  EntityTemplateResourceClass XBOX_ONE : PC {
+  }
+  EntityTemplateResourceClass XBOX_SERIES : PC {
+  }
+  EntityTemplateResourceClass PS4 : PC {
+  }
+  EntityTemplateResourceClass PS5 : PC {
+  }
+  EntityTemplateResourceClass HEADLESS : PC {
+  }
+ }
+}

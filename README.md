@@ -1,12 +1,37 @@
-# Combat Ops Enhanced 2 (COE2)
+# Combat Ops Enhanced 2 — WeDoGeek Edition (`COE2_WDG`)
 
-[![Version](https://img.shields.io/github/release/Kexanone/COE2_AR.svg?label=Version&colorB=007EC6&style=flat-square)](https://github.com/Kexanone/COE2_AR/releases/latest)
-[![Issues](https://img.shields.io/github/issues-raw/Kexanone/COE2_AR.svg?label=Issues&style=flat-square)](https://github.com/Kexanone/COE2_AR/issues)
 [![License](https://img.shields.io/badge/License-APL--SA-orange.svg?style=flat-square)](https://github.com/Kexanone/COE2_AR/blob/main/LICENSE.md)
 
-Co-operative infantry gameplay with dynamic objectives for [Arma Reforger](https://reforger.armaplatform.com/). Next generation of [Combat Ops Enhanced](https://github.com/Kexanone/CombatOpsEnhanced_AR) with inspiration from [mbrdmn's Dynamic Recon Ops from Arma 3](https://steamcommunity.com/workshop/filedetails/?id=722652837).
+**`COE2_WDG`** is a community fork by the **WeDoGeek (WDG)** team of [**Combat Ops Enhanced 2 (COE2)**](https://github.com/Kexanone/COE2_AR), created by **Kex (Kexanone)**.
 
-## Features
+> 🙏 **Credits & Thanks:** Huge thanks to **Kexanone** for creating *Combat Ops Enhanced 2* and releasing it under APL-SA, as well as to [mbrdmn](https://steamcommunity.com/workshop/filedetails/?id=722652837) for the original *Dynamic Recon Ops* inspiration.
+
+Co-operative infantry gameplay with dynamic objectives for [Arma Reforger](https://reforger.armaplatform.com/).
+
+---
+
+## WDG Additions & Modifications
+
+### 1. Dynamic Recon Ops (DRO) Search Zones & Intel System
+- **Uncertain Search Perimeters:** Active objectives (`KSC_SubjectBaseTask`, excluding global `Clear Area` tasks) start inside an offset tactical search circle with diagonal map hatching instead of revealing the exact target marker at mission start.
+- **Intel Gathering & Perimeter Narrowing:**
+  - **Enemy Corpse Search (`COE_DRO_SearchCorpseAction`):** Players can search neutralized enemies for intel based on a configurable probability (`m_fDRO_CorpseIntelChance`), compatible with **ACE Medical** (supports both `DEAD` and `INCAPACITATED` states, excluding friendly faction).
+  - **Physical Intel Folders (`COE_DRO_IntelFolder.et`):** Collectible intel documents (`COE_DRO_CollectIntelAction` + `COE_DRO_IntelObjectComponent`) automatically placed on tables, desks, and building interiors inside the AO, granting an extra radius reduction bonus.
+  - **Anti-Metagaming Recentering:** Each piece of intel shrinks a random unconfirmed objective's circle while keeping the target offset inside the new perimeter (with optional immediate pinpoint reveal at minimum radius).
+- **Line-of-Sight Visual Confirmation & Mobile Targets:** Approaching within visual range with unobstructed line of sight reveals the exact target marker (separate distances for infantry/objects vs. vehicles/installations). If a mobile HVT or vehicle escapes the current search circle, the perimeter automatically expands.
+
+### 2. Native "WDG - Zones DRO" Tab in Scenario Properties
+- Integrated directly into the Commander's **Scenario properties** (`Edit.conf` / `WDG_DRO.conf`) alongside vanilla and Combat Ops tabs.
+- **Unified AO Size:** Single setting (*Taille de l'AO / Rayon initial*, `100–1000 m`) driving the *Select AO* map preview, enemy patrols, *Clear Area* task radius, and initial DRO search circles in 1:1 sync.
+- **Server-Authoritative Persistence & Replication:** Settings are managed by `COE_WDG_Config`, saved automatically to `$profile:COE2_WDG_Config.json`, and replicated to all clients and JIP players.
+
+### 3. Stability Fixes
+- Deferred exfiltration task creation (`CreateExfilTask`) in `COE_GameMode::OnAOFinished()` to prevent `ScriptInvoker: Recursive call of Invoke!` exceptions upon completing the final AO objective.
+- Added null-pointer guards in `COE_AO::~COE_AO()` and `COE_MapObjectiveAreaMarkersUI`.
+
+---
+
+## Base COE2 Features
 - **Replayability** - Dynamic generation of AOs
 - **Increased cooperativity** - Game mode is structured in (_briefing_)\*, execution, exfiltration, (_debriefing_)\* and intermission
 - **Ingame Configurability** - Scenario and AOs can be configured ingame by a votable commander role
@@ -14,9 +39,10 @@ Co-operative infantry gameplay with dynamic objectives for [Arma Reforger](https
 
 \* Not yet implemented
 
-## Workshop Link
+## Upstream COE2 Reference
 
-https://reforger.armaplatform.com/workshop/60926835F4A7B0CA
+- Original repository: https://github.com/Kexanone/COE2_AR
+- Original Workshop link: https://reforger.armaplatform.com/workshop/60926835F4A7B0CA
 
 ## Mods JSON
 
@@ -123,8 +149,10 @@ https://reforger.armaplatform.com/workshop/60926835F4A7B0CA
 Please use our [Issue Tracker](https://github.com/Kexanone/COE2_AR/issues/new/choose) to report a bug, propose a feature, or suggest changes to the existing ones.
 
 ## Acknowledgements
+- **Kex (Kexanone)** for creating [Combat Ops Enhanced 2 (COE2)](https://github.com/Kexanone/COE2_AR), which this `COE2_WDG` fork builds upon.
+- **mbrdmn** for [Dynamic Recon Ops](https://steamcommunity.com/workshop/filedetails/?id=722652837).
 - Includes OST from [Arma Licensed Data Pack A2 and A2OADLC](https://www.bohemia.net/community/licenses/licensed-data-packages).
 - Includes parachute model from [Arma 2 Sample Models](https://www.bohemia.net/community/licenses/licensed-data-packages).
 
 ## License
-This mission is licensed under the Arma Public License Share Alike ([APL-SA](https://github.com/Kexanone/COE2_AR/blob/main/LICENSE.md)).
+This mission is licensed under the Arma Public License Share Alike ([APL-SA](https://github.com/Kexanone/COE2_AR/blob/main/LICENSE.md)), in compliance with the upstream COE2 license.

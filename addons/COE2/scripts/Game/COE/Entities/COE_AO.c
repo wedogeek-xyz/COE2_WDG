@@ -28,6 +28,11 @@ class COE_AO : KSC_AO
 	protected ref array<AIGroup> m_aAllGroups = {};
 	protected ref array<AIGroup> m_aQRFGroups = {};
 	protected ref ScriptInvoker<COE_AO> m_OnAllTasksFinished = new ScriptInvoker<COE_AO>();
+
+	// --- DRO Search Zones ---
+	protected ref array<KSC_SubjectBaseTask> m_aDROTasks = {};
+	protected ref array<IEntity> m_aDRO_ScannedBuildings = {};
+	protected ref array<IEntity> m_aDRO_ScannedTables = {};
 	
 	protected static const int TERRAIN_DATA_BUFFER_SIZE = 1000000;
 			
@@ -75,6 +80,8 @@ class COE_AO : KSC_AO
 		
 		if (m_pGameMode.CiviliansEnabled())
 			SetUpCivilians();
+
+		DRO_SpawnPhysicalIntel();
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -291,6 +298,42 @@ class COE_AO : KSC_AO
 		}
 		
 		SCR_Task.GetOnTaskStateChanged().Insert(OnTaskStateChanged);
+
+		if (m_aTasks.IsEmpty())
+			return;
+
+		float initialRadius = 300.0;
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg && cfg.m_fDRO_InitialSearchRadius > 0)
+		{
+			initialRadius = cfg.m_fDRO_InitialSearchRadius;
+		}
+		else
+		{
+			COE_GameMode gameMode = COE_GameMode.GetInstance();
+			if (gameMode)
+				initialRadius = gameMode.DRO_GetEffectiveInitialSearchRadius();
+		}
+
+		if (initialRadius <= 0)
+			return;
+
+		foreach (KSC_BaseTask task : m_aTasks)
+		{
+			if (!task)
+				continue;
+
+			// Exclure la tâche de nettoyage de zone globale
+			if (KSC_ClearAreaTask.Cast(task))
+				continue;
+
+			KSC_SubjectBaseTask subjectTask = KSC_SubjectBaseTask.Cast(task);
+			if (!subjectTask)
+				continue;
+
+			subjectTask.DRO_InitSearchZone(initialRadius);
+			m_aDROTasks.Insert(subjectTask);
+		}
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -783,6 +826,9 @@ class COE_AO : KSC_AO
 		}
 		
 		m_aEntities.Insert(group);
+
+		if (Replication.IsServer() && group)
+			DRO_HookGroupUnits(group);
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -803,6 +849,20 @@ class COE_AO : KSC_AO
 		ChimeraCharacter char = ChimeraCharacter.Cast(entity);
 		if (char)
 			m_aAllGroups.Insert(KSC_GroupHelper.GetGroup(char));
+
+		if (!Replication.IsServer() || !entity)
+			return;
+
+		SCR_AIGroup scrGroup = SCR_AIGroup.Cast(entity);
+		if (scrGroup)
+		{
+			DRO_HookGroupUnits(scrGroup);
+			return;
+		}
+
+		SCR_ChimeraCharacter scrChar = SCR_ChimeraCharacter.Cast(entity);
+		if (scrChar)
+			DRO_RegisterUnitForIntel(scrChar);
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -1017,6 +1077,9 @@ class COE_AO : KSC_AO
 	{
 		foreach (KSC_BaseTask task : m_aTasks)
 		{
+			if (!task)
+				continue;
+
 			SCR_ETaskState state = task.GetTaskState();
 			if (state != SCR_ETaskState.COMPLETED && state != SCR_ETaskState.FAILED)
 				return false;
@@ -1052,7 +1115,14 @@ class COE_AO : KSC_AO
 			SCR_EntityHelper.DeleteEntityAndChildren(entity);
 		}
 		
-		SCR_MapMarkerManagerComponent markerManager = SCR_MapMarkerManagerComponent.Cast(GetGame().GetGameMode().FindComponent(SCR_MapMarkerManagerComponent));
+		if (!GetGame())
+			return;
+
+		BaseGameMode gm = GetGame().GetGameMode();
+		if (!gm)
+			return;
+
+		SCR_MapMarkerManagerComponent markerManager = SCR_MapMarkerManagerComponent.Cast(gm.FindComponent(SCR_MapMarkerManagerComponent));
 		if (!markerManager)
 			return;
 				
@@ -1060,5 +1130,320 @@ class COE_AO : KSC_AO
 		{
 			markerManager.RemoveStaticMarker(marker);
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	// DRO Search Zones & Intel
+	//------------------------------------------------------------------------------------------------
+	protected void DRO_HookGroupUnits(notnull AIGroup group)
+	{
+		array<AIAgent> agents = {};
+		group.GetAgents(agents);
+		foreach (AIAgent agent : agents)
+		{
+			if (!agent)
+				continue;
+
+			SCR_ChimeraCharacter char = SCR_ChimeraCharacter.Cast(agent.GetControlledEntity());
+			if (char)
+				DRO_RegisterUnitForIntel(char);
+		}
+
+		SCR_AIGroup scrGroup = SCR_AIGroup.Cast(group);
+		if (scrGroup)
+			scrGroup.GetOnAgentAdded().Insert(DRO_OnGroupAgentAdded);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void DRO_OnGroupAgentAdded(AIAgent agent)
+	{
+		if (!agent)
+			return;
+
+		SCR_ChimeraCharacter char = SCR_ChimeraCharacter.Cast(agent.GetControlledEntity());
+		if (char)
+			DRO_RegisterUnitForIntel(char);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Attribue aléatoirement de l'intel aux ennemis de l'AO selon la probabilité configurée.
+	protected void DRO_RegisterUnitForIntel(notnull SCR_ChimeraCharacter char)
+	{
+		if (EntityUtils.IsPlayer(char))
+			return;
+
+		SCR_CharacterControllerComponent ctrl = SCR_CharacterControllerComponent.Cast(char.GetCharacterController());
+		if (!ctrl || ctrl.DRO_HasRegisteredAO())
+			return;
+
+		// Exclure les otages captifs
+		if (ctrl.ACE_Captives_IsCaptive())
+			return;
+
+		if (m_pFactionManager && char.GetFaction())
+		{
+			Faction enemyFaction = m_pFactionManager.GetEnemyFaction();
+			if (enemyFaction && char.GetFaction() != enemyFaction)
+				return;
+		}
+
+		bool giveIntel = false;
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (cfg)
+		{
+			float chance = cfg.m_fDRO_CorpseIntelChance;
+			if (Math.RandomFloat(0, 1) < chance)
+				giveIntel = true;
+		}
+
+		ctrl.DRO_SetIntelData(this, giveIntel);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Fait apparaître des objets de renseignement physiques dans les bâtiments/tentes de l'AO.
+	protected void DRO_SpawnPhysicalIntel()
+	{
+		if (m_aDROTasks.IsEmpty())
+			return;
+
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		if (!cfg)
+			return;
+
+		int minCount = cfg.m_iDRO_PhysicalIntelCountMin;
+		int maxCount = Math.Max(minCount, cfg.m_iDRO_PhysicalIntelCountMax);
+		int targetCount = Math.RandomIntInclusive(minCount, maxCount);
+		if (targetCount <= 0)
+			return;
+
+		array<vector> spawnPositions = {};
+		DRO_CollectIntelSpawnPositions(spawnPositions);
+
+		if (spawnPositions.IsEmpty())
+			return;
+
+		COE_GameMode gameMode = COE_GameMode.GetInstance();
+		int spawned = 0;
+		while (spawned < targetCount && !spawnPositions.IsEmpty())
+		{
+			int idx = spawnPositions.GetRandomIndex();
+			vector pos = spawnPositions[idx];
+			spawnPositions.Remove(idx);
+
+			// Plaque le dossier sur la surface (table ou plancher) et empêche tout spawn sous le terrain
+			TraceParam trace = new TraceParam();
+			trace.Start = pos + Vector(0, 0.25, 0);
+			trace.End = pos - Vector(0, 2.0, 0);
+			trace.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
+			float hitFrac = GetGame().GetWorld().TraceMove(trace, null);
+			if (hitFrac < 1.0)
+			{
+				pos = trace.Start + (trace.End - trace.Start) * hitFrac + Vector(0, 0.005, 0);
+			}
+			else
+			{
+				float groundY = SCR_TerrainHelper.GetTerrainY(pos);
+				if (pos[1] < groundY)
+					pos[1] = groundY + 0.005;
+			}
+
+			ResourceName prefab = "{1B7510AB757046FA}Prefabs/DRO/COE_DRO_IntelFolder.et";
+			if (gameMode)
+				prefab = gameMode.DRO_GetRandomIntelPrefab();
+
+			IEntity intelObj = KSC_GameTools.SpawnPrefab(prefab, pos, Math.RandomFloat(0, 360));
+			if (!intelObj)
+				continue;
+
+			Physics phys = intelObj.GetPhysics();
+			if (phys)
+				phys.SetActive(ActiveState.INACTIVE);
+
+			COE_DRO_IntelObjectComponent intelComp = COE_DRO_IntelObjectComponent.Cast(intelObj.FindComponent(COE_DRO_IntelObjectComponent));
+			if (intelComp)
+				intelComp.SetOwnerAO(this);
+
+			AddEntity(intelObj);
+			spawned++;
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Collecte des positions crédibles (tables dans bâtiments, intérieurs ROLE_SCOUT, tentes de l'AO).
+	protected void DRO_CollectIntelSpawnPositions(out notnull array<vector> positions)
+	{
+		m_aDRO_ScannedBuildings = {};
+		m_aDRO_ScannedTables = {};
+
+		// 1. Bâtiments répertoriés dans l'AO (ROLE_SCOUT et autres bâtiments scannés)
+		foreach (EEditableEntityLabel label, array<ref Tuple2<IEntity, array<ref PointInfo>>> entries : m_mBuildingSlots)
+		{
+			if (!entries)
+				continue;
+
+			foreach (Tuple2<IEntity, array<ref PointInfo>> entry : entries)
+			{
+				if (!entry || !entry.param1)
+					continue;
+
+				if (!m_aDRO_ScannedBuildings.Contains(entry.param1))
+				{
+					m_aDRO_ScannedBuildings.Insert(entry.param1);
+					DRO_FindTablesInStructure(entry.param1);
+				}
+			}
+		}
+
+		// 2. Recherche plus large de bâtiments et tables dans le polygone de l'AO si besoin
+		if (m_aDRO_ScannedTables.IsEmpty() && m_Area)
+		{
+			vector mins, maxs;
+			m_Area.GetBoundBox(mins, maxs);
+			GetGame().GetWorld().QueryEntitiesByAABB(mins, maxs, DRO_QueryBuildingForIntelCallback);
+
+			foreach (IEntity building : m_aDRO_ScannedBuildings)
+			{
+				DRO_FindTablesInStructure(building);
+			}
+		}
+
+		// 3. Tentes / compositions déjà spawnées dans l'AO
+		foreach (IEntity ent : m_aEntities)
+		{
+			if (!ent)
+				continue;
+
+			array<IEntity> compTables = {};
+			KSC_CompositionHelper.GetChildrenByXobSubstring(ent, "Table", compTables);
+			KSC_CompositionHelper.GetChildrenByXobSubstring(ent, "Desk", compTables);
+			m_aDRO_ScannedTables.InsertAll(compTables);
+		}
+
+		foreach (IEntity table : m_aDRO_ScannedTables)
+		{
+			if (!table)
+				continue;
+
+			vector mins, maxs;
+			table.GetWorldBounds(mins, maxs);
+			positions.Insert(Vector((maxs[0] + mins[0]) * 0.5, maxs[1] + 0.08, (maxs[2] + mins[2]) * 0.5));
+		}
+
+		// Repli sur les positions intérieures de bâtiments si aucune table n'a été trouvée
+		if (positions.IsEmpty())
+		{
+			array<ref Tuple2<IEntity, array<ref PointInfo>>> scoutEntries;
+			if (m_mBuildingSlots.Find(EEditableEntityLabel.ROLE_SCOUT, scoutEntries) && scoutEntries)
+			{
+				foreach (Tuple2<IEntity, array<ref PointInfo>> entry : scoutEntries)
+				{
+					if (!entry || !entry.param1 || !entry.param2 || entry.param2.IsEmpty())
+						continue;
+
+					PointInfo pt = entry.param2.GetRandomElement();
+					pt.Init(entry.param1);
+					vector transform[4];
+					pt.GetWorldTransform(transform);
+					positions.Insert(transform[3]);
+				}
+			}
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool DRO_QueryBuildingForIntelCallback(IEntity entity)
+	{
+		if (!entity || entity.GetParent())
+			return true;
+
+		VObject vObject = entity.GetVObject();
+		if (!vObject)
+			return true;
+
+		ResourceName xobName = vObject.GetResourceName();
+		xobName.ToLower();
+		if (xobName.IndexOf("structures/") < 0 && xobName.IndexOf("building") < 0)
+			return true;
+
+		if (m_Area && !m_Area.IsPointInArea(entity.GetOrigin()))
+			return true;
+
+		if (!m_aDRO_ScannedBuildings.Contains(entity))
+			m_aDRO_ScannedBuildings.Insert(entity);
+
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void DRO_FindTablesInStructure(notnull IEntity structure)
+	{
+		vector mins, maxs;
+		structure.GetBounds(mins, maxs);
+		vector transform[4];
+		structure.GetWorldTransform(transform);
+		GetGame().GetWorld().QueryEntitiesByOBB(mins, maxs, transform, DRO_QueryTablesCallback);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool DRO_QueryTablesCallback(IEntity entity)
+	{
+		VObject vObject = entity.GetVObject();
+		if (!vObject)
+			return true;
+
+		ResourceName xobName = vObject.GetResourceName();
+		xobName.ToLower();
+		if (xobName.IndexOf("table") >= 0 || xobName.IndexOf("desk") >= 0)
+		{
+			if (!m_aDRO_ScannedTables.Contains(entity))
+				m_aDRO_ScannedTables.Insert(entity);
+		}
+
+		return true;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Déclenché côté serveur lorsqu'un joueur obtient une intel (corps ou objet physique).
+	//! Sélectionne aléatoirement une tâche active encore non confirmée de cette AO et réduit sa zone.
+	bool DRO_OnIntelCollected(vector sourcePos, float bonusReduction = 0.0, IEntity collector = null)
+	{
+		if (!Replication.IsServer())
+			return false;
+
+		array<KSC_SubjectBaseTask> candidates = {};
+		foreach (KSC_SubjectBaseTask task : m_aDROTasks)
+		{
+			if (!task || task.DRO_IsTargetConfirmed())
+				continue;
+
+			SCR_ETaskState state = task.GetTaskState();
+			if (state == SCR_ETaskState.COMPLETED || state == SCR_ETaskState.FAILED || state == SCR_ETaskState.CANCELLED)
+				continue;
+
+			candidates.Insert(task);
+		}
+
+		if (candidates.IsEmpty())
+		{
+			COE_GameMode gameMode = COE_GameMode.GetInstance();
+			if (gameMode && collector)
+				gameMode.DRO_NotifyPlayerEntity(collector, "Intel analyzed, but all sector targets are already located.");
+			return false;
+		}
+
+		KSC_SubjectBaseTask chosenTask = candidates.GetRandomElement();
+		COE_WDG_Config cfg = COE_WDG_Config.GetInstance();
+		float reduction = 0.40 + bonusReduction;
+		float minRadius = 40.0;
+		bool pinpointAtMin = false;
+
+		if (cfg)
+		{
+			reduction = cfg.m_fDRO_RadiusReductionFactor + bonusReduction;
+			minRadius = cfg.m_fDRO_MinSearchRadius;
+			pinpointAtMin = cfg.m_bDRO_PinpointAtMinRadius;
+		}
+
+		return chosenTask.DRO_ApplyIntelReduction(reduction, minRadius, pinpointAtMin);
 	}
 }
