@@ -39,17 +39,16 @@ Co-operative infantry gameplay with dynamic objectives for [Arma Reforger](https
 
 \* Not yet implemented
 
-## Upstream COE2 Reference
+## Workshop & Mods JSON
 
-- Original repository: https://github.com/Kexanone/COE2_AR
-- Original Workshop link: https://reforger.armaplatform.com/workshop/60926835F4A7B0CA
-
-## Mods JSON
+- Fork Workshop (`COE2_WDGEdition`): https://reforger.armaplatform.com/workshop/6B08FE86C6CE075E
+- Original COE2 repository: https://github.com/Kexanone/COE2_AR
+- Original COE2 Workshop link: https://reforger.armaplatform.com/workshop/60926835F4A7B0CA
 
 ```json
 {
-    "modId": "60926835F4A7B0CA",
-    "name": "COE2"
+    "modId": "6B08FE86C6CE075E",
+    "name": "COE2_WDGEdition"
 }
 ```
 
