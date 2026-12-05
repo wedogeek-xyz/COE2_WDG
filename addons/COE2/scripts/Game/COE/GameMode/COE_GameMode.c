@@ -130,6 +130,7 @@ class COE_GameMode : SCR_BaseGameMode
 
 	// --- WDG & DRO ---
 	protected ref COE_WDG_Config m_pWDGConfig = new COE_WDG_Config();
+	protected ref COE_WDG_AmbientPopManager m_pAmbientPopManager;
 	protected bool m_bWDG_SaveScheduled = false;
 
 	[RplProp(onRplName: "OnWDGConfigReplicated")]
@@ -233,6 +234,20 @@ class COE_GameMode : SCR_BaseGameMode
 		if (m_pWDGConfig)
 			m_pWDGConfig.LoadFromFile();
 		WDG_SyncConfigFromInstance();
+
+		// Démarre le gestionnaire de peuplement ambiant côté serveur (INTERMISSION + EXECUTION)
+		if (Replication.IsServer())
+		{
+			m_pAmbientPopManager = new COE_WDG_AmbientPopManager();
+			m_pAmbientPopManager.Start();
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	void ~COE_GameMode()
+	{
+		if (m_pAmbientPopManager)
+			m_pAmbientPopManager.Stop();
 	}
 	
 	//------------------------------------------------------------------------------------------------
@@ -385,6 +400,9 @@ class COE_GameMode : SCR_BaseGameMode
 		
 		foreach (COE_AOParams entry : m_aNextAOParams)
 		{
+			if (m_pAmbientPopManager)
+				m_pAmbientPopManager.OnMissionAOStarting(entry.GetLocation());
+
 			spawnParams.Transform[3] = entry.GetLocation().m_vCenter;
 			SCR_TerrainHelper.SnapToTerrain(spawnParams.Transform);
 			COE_AO ao = COE_AO.Cast(GetGame().SpawnEntity(COE_AO, GetWorld(), spawnParams));
@@ -452,6 +470,9 @@ class COE_GameMode : SCR_BaseGameMode
 			damageManager.FullHeal();
 		}
 		
+		if (m_pAmbientPopManager)
+			m_pAmbientPopManager.ResetAllZones();
+
 		CollectBuiltEntitiesForCleanUp();
 		GetGame().GetCallqueue().CallLater(CleanUpAOs, 3000);
 		GetGame().GetCallqueue().CallLater(CleanUpBuiltEntities, 4000);
@@ -975,6 +996,12 @@ class COE_GameMode : SCR_BaseGameMode
 	COE_WDG_Config GetWDGConfig()
 	{
 		return m_pWDGConfig;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	COE_WDG_AmbientPopManager GetAmbientPopManager()
+	{
+		return m_pAmbientPopManager;
 	}
 
 	//------------------------------------------------------------------------------------------------
