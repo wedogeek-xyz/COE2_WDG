@@ -25,9 +25,24 @@ Co-operative infantry gameplay with dynamic objectives for [Arma Reforger](https
 - **Unified AO Size:** Single setting (*Taille de l'AO / Rayon initial*, `100–1000 m`) driving the *Select AO* map preview, enemy patrols, *Clear Area* task radius, and initial DRO search circles in 1:1 sync.
 - **Server-Authoritative Persistence & Replication:** Settings are managed by `COE_WDG_Config`, saved automatically to `$profile:COE2_WDG_Config.json`, and replicated to all clients and JIP players.
 
-### 3. Stability Fixes
+### 3. Dynamic Ambient Population & Combat Reactivity (AI Streaming)
+- **Proximity-Based Streaming (`COE_WDG_AmbientPopManager`):** Unused locations outside the main base safe radius (`700 m`) and active mission AOs are dynamically populated with light enemy garrisons (defense squad + mobile foot patrol) when players enter the configurable activation radius (`m_fAmbientActivationRadius`, default `1000 m`), and cleanly despawned with a `+300 m` hysteresis buffer.
+- **Persistent Casualties & Mission Handoff:** Surviving defenders and patrols are remembered across despawn/respawn cycles until mission reset or faction change; active mission AOs automatically lock and despawn any overlapping ambient zone to prevent duplicates.
+- **Checkpoints & Wilderness Bivouacs:** Ambient town zones have a 60% chance to deploy a light roadblock checkpoint, while ambient wilderness spots deploy hidden bivouacs (tent + optional light fortification).
+- **Local & Neighbor Reactivity:** Active patrols redirect toward detected contacts, and nearby active ambient zones (`< 700 m`) or active mission AOs can trigger light flanking support from the closest neighboring ambient patrol without pulling every sector on the map.
+- **Scenario Properties Controls:** Configured live via the **Scenario properties** editor (`COE_WDG_AmbientEditorAttributes`: toggle, max active zones `0–15`, activation radius `400–2000 m`), persisted in `$profile:COE2_WDG_Config.json`.
+
+### 4. Procedural Wilderness FOBs & Field Camps
+- **Wilderness Location Generator (`COE_WDG_WildernessLocationGenerator`):** Analyzes KSC's pre-scanned flat terrain slots (`SLOT_FLAT_LARGE`, `SLOT_FLAT_MEDIUM`, `SLOT_FLAT_SMALL`) server-side to generate up to 8 military sites outside existing towns (`>= 280 m`), main base (`>= 450 m`), and water, spaced `>= 450 m` apart.
+- **Terrain-Driven Styles:**
+  - **`FOB Alpha` / `FOB Bravo` (`FOB_FORTIFIED`):** Open-field fortified outposts with 2–3 tents, 4–6 manned fortifications/turrets, and off-road armed vehicles.
+  - **`Camp Charlie` / `Camp Delta` (`LIGHT_CAMP`):** Forest-edge/clearing bivouacs with 1–2 tents, 1–2 light fortifications, and at most 1 armed vehicle.
+- **Seamless Commander Map UX & JIP Sync:** Wilderness spots are replicated via JSON (`OnWildernessLocationsReplicated`) so indices match `COE_AOParams` for JIP clients, and appear directly in *Select AO* with tactical green markers (`COE_MapUILocation`) compatible with the existing radial task menu.
+- **Full Objective & DRO Compatibility:** All task builders (`Enemy Officer`, `Free Hostage`, `Destroy Cache`, `Find Intel`, `Destroy Vehicle`, `Destroy Installation`, `Demine`, `Clear Area`) include tent/flat-slot/ground-snap fallbacks so every objective type and physical DRO intel folder works without pre-existing buildings (with civilians disabled in military wilderness camps).
+
+### 5. Stability Fixes
 - Deferred exfiltration task creation (`CreateExfilTask`) in `COE_GameMode::OnAOFinished()` to prevent `ScriptInvoker: Recursive call of Invoke!` exceptions upon completing the final AO objective.
-- Added null-pointer guards in `COE_AO::~COE_AO()` and `COE_MapObjectiveAreaMarkersUI`.
+- Added bounds checking in `COE_AOParams::GetLocation()`, null-pointer guards in `COE_AO::~COE_AO()` and `COE_MapObjectiveAreaMarkersUI`, and subsampled safe random selection in `COE_WDG_WildernessLocationGenerator` for large flat-slot matrices (`> 32,767` entries).
 
 ---
 
