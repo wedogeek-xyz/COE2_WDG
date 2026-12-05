@@ -25,35 +25,59 @@ class COE_FindIntelTaskBuilder : COE_BaseTaskBuilder
 		}
 		else
 		{
-			array<ResourceName> entries = {};
-			
-			array<Faction> factionsToConsider = {factionManager.GetEnemyFaction(), factionManager.GetFactionByKey("FIA")}; // If not available for selection faction, get the ones of FIA
-			foreach (Faction faction : factionsToConsider)
+			structure = ao.SpawnCampTentInFlatSlot();
+			if (structure)
 			{
-				factionManager.GetFactionEntityListWithLabel(faction, EEntityCatalogType.COMPOSITION, EEditableEntityLabel.KSC_TRAIT_TENT, entries);
-				
-				if (!entries.IsEmpty())
-					break;
+				KSC_CompositionHelper.GetChildrenByXobSubstring(structure, "Table", tables);
+				KSC_CompositionHelper.GetChildrenByXobSubstring(structure, "Desk", tables);
+				ao.AddPositionToDefend(structure.GetOrigin());
 			}
-			
-			if (entries.IsEmpty())
-				return null;
-			
-			structure = ao.SpawnInRandomFlatSlot(entries.GetRandomElement(), EEditableEntityLabel.SLOT_FLAT_SMALL, false);
-			KSC_CompositionHelper.GetChildrenByXobSubstring(structure, "Table", tables);
-			KSC_CompositionHelper.GetChildrenByXobSubstring(structure, "Desk", tables);
-			ao.AddPositionToDefend(structure.GetOrigin());
-		}			
-		
-		if (!structure || tables.IsEmpty())
+		}
+
+		vector intelPos;
+		bool useGroundFallback = tables.IsEmpty();
+
+		if (!useGroundFallback)
+		{
+			IEntity table = tables.GetRandomElement();
+			vector mins, maxs;
+			table.GetWorldBounds(mins, maxs);
+			intelPos = Vector((maxs[0] + mins[0]) * 0.5, maxs[1] + 0.08, (maxs[2] + mins[2]) * 0.5);
+		}
+		else
+		{
+			if (structure)
+			{
+				intelPos = structure.GetOrigin() + Vector(Math.RandomFloat(-1.5, 1.5), 0, Math.RandomFloat(-1.5, 1.5));
+			}
+			else
+			{
+				if (!ao.GetRandomCampFallbackPos(intelPos))
+					return null;
+
+				ao.AddPositionToDefend(intelPos);
+			}
+		}
+
+		// Plaque le dossier sur la surface (table, plancher de tente ou terrain)
+		TraceParam trace = new TraceParam();
+		trace.Start = intelPos + Vector(0, 0.5, 0);
+		trace.End = intelPos - Vector(0, 2.0, 0);
+		trace.Flags = TraceFlags.WORLD | TraceFlags.ENTS;
+		float hitFrac = GetGame().GetWorld().TraceMove(trace, null);
+		if (hitFrac < 1.0)
+			intelPos = trace.Start + (trace.End - trace.Start) * hitFrac + Vector(0, 0.005, 0);
+		else
+			intelPos[1] = SCR_TerrainHelper.GetTerrainY(intelPos) + 0.005;
+
+		IEntity intel = KSC_GameTools.SpawnPrefab(m_sIntelPrefabName, intelPos, Math.RandomFloat(0, 360));
+		if (!intel)
 			return null;
-		
-		IEntity table = tables.GetRandomElement();
-		vector mins, maxs;
-		table.GetWorldBounds(mins, maxs);
-				
-		IEntity intel = KSC_GameTools.SpawnPrefab(m_sIntelPrefabName, Vector((maxs[0] + mins[0]) / 2, maxs[1] + 0.5, (maxs[2] + mins[2]) / 2), Math.RandomFloat(0, 360));
-		intel.GetPhysics().SetActive(ActiveState.ACTIVE);
+
+		Physics phys = intel.GetPhysics();
+		if (phys)
+			phys.SetActive(ActiveState.INACTIVE);
+
 		ao.AddEntity(intel);
 		
 		KSC_PickUpItemTask task = KSC_PickUpItemTask.Cast(SpawnTaskEntity(intel.GetOrigin()));

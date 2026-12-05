@@ -133,8 +133,15 @@ class COE_GameMode : SCR_BaseGameMode
 	protected ref COE_WDG_AmbientPopManager m_pAmbientPopManager;
 	protected bool m_bWDG_SaveScheduled = false;
 
+	protected ref array<ref COE_WDG_WildernessSpotData> m_aWDG_WildernessSpots = {};
+	protected ref map<KSC_Location, int> m_mWDG_WildernessStyles = new map<KSC_Location, int>();
+	protected bool m_bWDG_WildernessAppended = false;
+
 	[RplProp(onRplName: "OnWDGConfigReplicated")]
 	protected string m_sWDGConfigJson;
+
+	[RplProp(onRplName: "OnWildernessLocationsReplicated")]
+	protected string m_sWDG_WildernessLocationsJson;
 
 	[RplProp(), Attribute(defvalue: "true", desc: "Masquer le grand cercle rouge global d'AO pendant l'exécution pour n'afficher que les cercles de recherche DRO.", category: "DRO Search Zones")]
 	protected bool m_bDRO_HideGlobalAOCircleDuringExecution = true;
@@ -235,9 +242,10 @@ class COE_GameMode : SCR_BaseGameMode
 			m_pWDGConfig.LoadFromFile();
 		WDG_SyncConfigFromInstance();
 
-		// Démarre le gestionnaire de peuplement ambiant côté serveur (INTERMISSION + EXECUTION)
+		// Génère les camps/FOB hors villes puis démarre le peuplement ambiant côté serveur
 		if (Replication.IsServer())
 		{
+			GenerateWildernessLocationsServer();
 			m_pAmbientPopManager = new COE_WDG_AmbientPopManager();
 			m_pAmbientPopManager.Start();
 		}
@@ -276,20 +284,96 @@ class COE_GameMode : SCR_BaseGameMode
 		{
 			array<KSC_CustomLocationEntity> customLocations = KSC_CustomLocationEntity.GetInstances();
 			m_aAvailableLocations = {};
-			m_aAvailableLocations.Reserve(m_pKSC_WorldSlotsConfig.m_aLocations.Count() + customLocations.Count());
-			
-			foreach (KSC_Location location : m_pKSC_WorldSlotsConfig.m_aLocations)
+
+			int baseCount = customLocations.Count();
+			if (m_pKSC_WorldSlotsConfig && m_pKSC_WorldSlotsConfig.m_aLocations)
+				baseCount += m_pKSC_WorldSlotsConfig.m_aLocations.Count();
+
+			m_aAvailableLocations.Reserve(baseCount);
+
+			if (m_pKSC_WorldSlotsConfig && m_pKSC_WorldSlotsConfig.m_aLocations)
 			{
-				m_aAvailableLocations.Insert(location);
+				foreach (KSC_Location location : m_pKSC_WorldSlotsConfig.m_aLocations)
+				{
+					m_aAvailableLocations.Insert(location);
+				}
 			}
-			
+
 			foreach (KSC_CustomLocationEntity customLocation : customLocations)
 			{
 				m_aAvailableLocations.Insert(customLocation.GetLocationData());
 			}
 		}
-		
+
+		if (!m_bWDG_WildernessAppended && !m_aWDG_WildernessSpots.IsEmpty())
+			AppendWildernessLocations();
+
 		return m_aAvailableLocations;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void GenerateWildernessLocationsServer()
+	{
+		if (!Replication.IsServer())
+			return;
+
+		// Initialise les emplacements de base (villes + custom) avant d'ajouter les camps hors villes
+		array<ref KSC_Location> baseLocations = GetAvailableLocations();
+		COE_WDG_WildernessLocationGenerator.GenerateServerSpots(this, baseLocations, m_aWDG_WildernessSpots);
+
+		if (m_aWDG_WildernessSpots.IsEmpty())
+			return;
+
+		AppendWildernessLocations();
+		m_sWDG_WildernessLocationsJson = COE_WDG_WildernessLocationGenerator.SerializeSpotsToJson(m_aWDG_WildernessSpots);
+		Replication.BumpMe();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void AppendWildernessLocations()
+	{
+		if (m_bWDG_WildernessAppended || !m_aAvailableLocations || m_aWDG_WildernessSpots.IsEmpty())
+			return;
+
+		m_bWDG_WildernessAppended = true;
+		foreach (COE_WDG_WildernessSpotData spot : m_aWDG_WildernessSpots)
+		{
+			if (!spot)
+				continue;
+
+			KSC_Location loc = COE_WDG_WildernessLocationGenerator.CreateLocationFromSpot(spot);
+			m_aAvailableLocations.Insert(loc);
+			m_mWDG_WildernessStyles.Insert(loc, spot.m_iStyle);
+		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void OnWildernessLocationsReplicated()
+	{
+		if (Replication.IsServer() || m_sWDG_WildernessLocationsJson.IsEmpty() || m_bWDG_WildernessAppended)
+			return;
+
+		if (COE_WDG_WildernessLocationGenerator.DeserializeSpotsFromJson(m_sWDG_WildernessLocationsJson, m_aWDG_WildernessSpots))
+			GetAvailableLocations();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	bool IsWildernessLocation(KSC_Location location, out COE_EWDGWildernessStyle outStyle)
+	{
+		outStyle = COE_EWDGWildernessStyle.LIGHT_CAMP;
+		if (!location || !m_mWDG_WildernessStyles)
+			return false;
+
+		int styleInt;
+		if (!m_mWDG_WildernessStyles.Find(location, styleInt))
+			return false;
+
+		if (styleInt == COE_EWDGWildernessStyle.FOB_FORTIFIED)
+			outStyle = COE_EWDGWildernessStyle.FOB_FORTIFIED;
+		else
+			outStyle = COE_EWDGWildernessStyle.LIGHT_CAMP;
+
+		return true;
 	}
 	
 	//------------------------------------------------------------------------------------------------

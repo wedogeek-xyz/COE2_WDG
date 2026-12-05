@@ -46,7 +46,20 @@ class COE_DemineEffectModuleTaskBuilder : COE_BaseTaskBuilder
 	//------------------------------------------------------------------------------------------------
 	protected IEntity TrySpawnAPMineField(COE_AO ao)
 	{
-		return ao.SpawnInRandomFlatSlot(m_sAPMineFieldPrefabName, EEditableEntityLabel.SLOT_FLAT_SMALL, false);
+		array<EEditableEntityLabel> flatLabels = {
+			EEditableEntityLabel.SLOT_FLAT_SMALL,
+			EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+			EEditableEntityLabel.SLOT_FLAT_LARGE
+		};
+
+		foreach (EEditableEntityLabel label : flatLabels)
+		{
+			IEntity mineField = ao.SpawnInRandomFlatSlot(m_sAPMineFieldPrefabName, label, false);
+			if (mineField)
+				return mineField;
+		}
+
+		return null;
 	}
 	
 	//------------------------------------------------------------------------------------------------

@@ -39,6 +39,21 @@ class COE_DestroyInstallationTaskBuilder : COE_BaseTaskBuilder
 				if (hvt)
 					break;
 			}
+
+			// Repli sur d'autres tailles de slots plats (ex. clairière ou FOB hors ville)
+			array<EEditableEntityLabel> fallbackSlots = {
+				EEditableEntityLabel.SLOT_FLAT_LARGE,
+				EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+				EEditableEntityLabel.SLOT_FLAT_SMALL
+			};
+			foreach (EEditableEntityLabel fbLabel : fallbackSlots)
+			{
+				hvt = ao.SpawnInRandomFlatSlot(entry, fbLabel, false);
+				if (hvt)
+					break;
+			}
+			if (hvt)
+				break;
 			
 			entries.RemoveItem(entry);
 		}

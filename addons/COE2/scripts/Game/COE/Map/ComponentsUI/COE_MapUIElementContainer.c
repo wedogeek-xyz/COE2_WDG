@@ -38,8 +38,15 @@ class COE_MapUIElementContainer : SCR_MapUIElementContainer
 		
 		if (m_bShowAvailableLocations)
 		{
-			foreach (KSC_Location location : gameMode.GetAvailableLocations())
+			array<ref KSC_Location> availableLocations = gameMode.GetAvailableLocations();
+			int wildCount = 0;
+			COE_EWDGWildernessStyle tmpStyle;
+
+			foreach (KSC_Location location : availableLocations)
 			{
+				if (gameMode.IsWildernessLocation(location, tmpStyle))
+					wildCount++;
+
 				array<COE_BaseTaskBuilder> taskBuilders;
 				
 				foreach (COE_AOParams entry : gameMode.GetNextAOParams())
@@ -53,6 +60,8 @@ class COE_MapUIElementContainer : SCR_MapUIElementContainer
 				
 				ShowLocation(location, taskBuilders);
 			}
+
+			Print(string.Format("[COE_WDG] Select AO ouvert : %1 emplacements affichés (dont %2 FOB/Camps hors villes).", availableLocations.Count(), wildCount), LogLevel.NORMAL);
 		}
 
 		UpdateIcons();

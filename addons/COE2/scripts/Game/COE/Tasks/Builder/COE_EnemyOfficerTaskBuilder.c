@@ -28,25 +28,18 @@ class COE_EnemyOfficerTaskBuilder : COE_BaseTaskBuilder
 		}
 		else
 		{
-			array<Faction> factionsToConsider = {factionManager.GetEnemyFaction(), factionManager.GetFactionByKey("FIA")}; // If not available for selection faction, get the ones of FIA
-			foreach (Faction faction : factionsToConsider)
+			structure = ao.SpawnCampTentInFlatSlot();
+			if (structure)
 			{
-				factionManager.GetFactionEntityListWithLabel(faction, EEntityCatalogType.COMPOSITION, EEditableEntityLabel.KSC_TRAIT_TENT, entries);
-				
-				if (!entries.IsEmpty())
-					break;
+				pos = structure.GetOrigin();
 			}
-			
-			if (entries.IsEmpty())
+			else if (!ao.GetRandomCampFallbackPos(pos))
+			{
 				return null;
-			
-			structure = ao.SpawnInRandomFlatSlot(entries.GetRandomElement(), EEditableEntityLabel.SLOT_FLAT_SMALL, false);
-			pos = structure.GetOrigin();
+			}
+
 			ao.AddPositionToDefend(pos);
 		}
-		
-		if (!structure)
-			return null;
 		
 		entries.Clear();
 		factionManager.GetFactionEntityListWithLabel(factionManager.GetEnemyFaction(), EEntityCatalogType.CHARACTER, EEditableEntityLabel.ROLE_LEADER, entries);

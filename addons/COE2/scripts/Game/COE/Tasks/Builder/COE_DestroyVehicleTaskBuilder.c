@@ -66,7 +66,7 @@ class COE_DestroyVehicleTaskBuilder : COE_BaseTaskBuilder
 		
 		vector pos;
 		float rotation;
-		if (!ao.GetRandomParkingSlot(pos, rotation))
+		if (!ao.GetRandomVehicleSpawnPos(pos, rotation))
 			return null;
 		
 		IEntity hvt = KSC_GameTools.SpawnVehiclePrefab(entries.GetRandomElement(), pos, rotation);

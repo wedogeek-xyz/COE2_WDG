@@ -29,7 +29,7 @@ class COE_AOParams : Managed
 			return null;
 		
 		array<ref KSC_Location> locations = gameMode.GetAvailableLocations();
-		if (!locations)
+		if (!locations || m_iLocationIdx >= locations.Count())
 			return null;
 		
 		return locations[m_iLocationIdx];

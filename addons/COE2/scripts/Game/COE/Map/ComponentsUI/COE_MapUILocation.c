@@ -81,6 +81,20 @@ class COE_MapUILocation : COE_MapUIElement
 		symbol.SetIcons(0);
 		
 		Color color = GetColorForFaction(m_sOwnerFactionKey);
+
+		// Distingue visuellement les FOB / Camps hors villes (vert tactique) des villes classiques tant qu'aucune tâche n'est assignée
+		if (m_sOwnerFactionKey.IsEmpty() && m_Location)
+		{
+			COE_GameMode gameMode = COE_GameMode.GetInstance();
+			COE_EWDGWildernessStyle wildStyle;
+			if (gameMode && gameMode.IsWildernessLocation(m_Location, wildStyle))
+			{
+				if (wildStyle == COE_EWDGWildernessStyle.FOB_FORTIFIED)
+					color = Color.FromRGBA(70, 220, 120, 255);
+				else
+					color = Color.FromRGBA(120, 225, 185, 255);
+			}
+		}
 		
 		if (m_wSymbolOverlay)
 			m_wSymbolOverlay.SetColor(color);

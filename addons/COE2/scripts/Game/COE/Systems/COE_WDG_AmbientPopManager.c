@@ -15,6 +15,10 @@ class COE_WDG_AmbientZone
 	protected EEditableEntityLabel m_eRoadblockSlotLabel = EEditableEntityLabel.SLOT_ROAD_SMALL;
 	protected ResourceName m_sRoadblockPrefab;
 
+	protected ref array<ResourceName> m_aBivouacPrefabs = {};
+	protected ref array<vector> m_aBivouacPositions = {};
+	protected ref array<float> m_aBivouacDirs = {};
+
 	protected int m_iSurvivingDefenders = -1; // -1 = jamais encore compté (plein effectif)
 	protected int m_iSurvivingPatrol = -1;
 
@@ -108,6 +112,9 @@ class COE_WDG_AmbientZone
 		m_bHasRoadblockPlan = false;
 		m_bHasRoadblockSlot = false;
 		m_sRoadblockPrefab = string.Empty;
+		m_aBivouacPrefabs.Clear();
+		m_aBivouacPositions.Clear();
+		m_aBivouacDirs.Clear();
 		m_iSurvivingDefenders = -1;
 		m_iSurvivingPatrol = -1;
 		m_fLastReactionTime = -999.0;
@@ -125,22 +132,48 @@ class COE_WDG_AmbientZone
 		if (!enemyFaction)
 			return false;
 
-		// Première visite : décide du barrage routier éventuel
+		// Première visite : décide du barrage routier ou du bivouac (si zone hors ville)
+		COE_EWDGWildernessStyle wildStyle = COE_EWDGWildernessStyle.LIGHT_CAMP;
+		bool isWilderness = gameMode.IsWildernessLocation(m_pLocation, wildStyle);
+
 		if (!m_bInitialized)
 		{
 			m_bInitialized = true;
-			PlanRoadblock(gameMode, factionManager, enemyFaction);
+			if (isWilderness)
+				PlanWildernessBivouac(gameMode, factionManager, enemyFaction, wildStyle);
+			else
+				PlanRoadblock(gameMode, factionManager, enemyFaction);
 		}
 
-		// 1. Barrage routier / poste de contrôle (si prévu)
+		// 1. Structure légère : barrage routier (villes) ou bivouac/avant-poste (hors villes)
 		vector defendAnchor = m_pLocation.m_vCenter;
-		if (m_bHasRoadblockPlan && m_bHasRoadblockSlot && !m_sRoadblockPrefab.IsEmpty())
+		bool hasStructure = false;
+
+		if (isWilderness && !m_aBivouacPrefabs.IsEmpty())
+		{
+			for (int i = 0; i < m_aBivouacPrefabs.Count(); i++)
+			{
+				IEntity campStruct = KSC_GameTools.SpawnStructurePrefab(m_aBivouacPrefabs[i], m_aBivouacPositions[i], m_aBivouacDirs[i]);
+				if (!campStruct)
+					continue;
+
+				ClearTreesNearPosition(m_aBivouacPositions[i], 8.0);
+				m_aEntities.Insert(campStruct);
+				if (!hasStructure)
+				{
+					defendAnchor = campStruct.GetOrigin();
+					hasStructure = true;
+				}
+			}
+		}
+		else if (m_bHasRoadblockPlan && m_bHasRoadblockSlot && !m_sRoadblockPrefab.IsEmpty())
 		{
 			IEntity roadblock = KSC_GameTools.SpawnStructurePrefab(m_sRoadblockPrefab, m_vRoadblockPos, m_fRoadblockDir);
 			if (roadblock)
 			{
 				m_aEntities.Insert(roadblock);
 				defendAnchor = roadblock.GetOrigin();
+				hasStructure = true;
 			}
 		}
 
@@ -153,7 +186,7 @@ class COE_WDG_AmbientZone
 		if (smallGroups.IsEmpty())
 			return false;
 
-		// 2. Escouade de défense (poste de contrôle ou centre de la zone)
+		// 2. Escouade de défense (poste de contrôle / bivouac ou centre de la zone)
 		if (m_iSurvivingDefenders != 0)
 		{
 			vector defSpawnPos = defendAnchor;
@@ -163,8 +196,8 @@ class COE_WDG_AmbientZone
 			SCR_AIGroup defGroup = SCR_AIGroup.Cast(KSC_GameTools.SpawnGroupPrefab(smallGroups.GetRandomElement(), defSpawnPos));
 			if (defGroup)
 			{
-				if (m_bHasRoadblockPlan && m_bHasRoadblockSlot)
-					KSC_AITasks.Defend(defGroup, defendAnchor, 15);
+				if (hasStructure)
+					KSC_AITasks.Defend(defGroup, defendAnchor, 18);
 				else if (m_pLocation.m_Area)
 					KSC_AITasks.Defend(defGroup, m_pLocation.m_Area);
 				else
@@ -196,7 +229,7 @@ class COE_WDG_AmbientZone
 		if (m_iSurvivingDefenders > 0 || m_iSurvivingPatrol > 0)
 			GetGame().GetCallqueue().CallLater(TrimSpawnedGroups, 600, false);
 
-		Print(string.Format("[COE_WDG] Zone ambiante activée : %1 (barrage=%2)", m_pLocation.m_sName, m_bHasRoadblockPlan && m_bHasRoadblockSlot), LogLevel.NORMAL);
+		Print(string.Format("[COE_WDG] Zone ambiante activée : %1 (structure=%2, horsVille=%3)", m_pLocation.m_sName, hasStructure, isWilderness), LogLevel.NORMAL);
 		return true;
 	}
 
@@ -341,6 +374,155 @@ class COE_WDG_AmbientZone
 			m_sRoadblockPrefab = compEntries.GetRandomElement();
 			return;
 		}
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Planifie un bivouac léger (1 tente + 1 fortification légère optionnelle sur FOB) pour une zone ambiante hors ville.
+	protected void PlanWildernessBivouac(COE_GameMode gameMode, COE_FactionManager factionManager, Faction enemyFaction, COE_EWDGWildernessStyle style)
+	{
+		KSC_WorldSlotsConfig slotsCfg = gameMode.KSC_GetWorldSlotsConfig();
+		if (!slotsCfg || !m_pLocation || !m_pLocation.m_Area)
+			return;
+
+		vector mins, maxs;
+		m_pLocation.m_Area.GetBoundBox(mins, maxs);
+
+		array<vector> flatSmallSlots = {};
+		array<vector> flatMedSlots = {};
+
+		foreach (KSC_TerrainSlotConfig cfgEntry : slotsCfg.m_mTerrainSlots)
+		{
+			if (!cfgEntry || !cfgEntry.m_mMatrix)
+				continue;
+
+			bool isSmall = (cfgEntry.m_eLabel == EEditableEntityLabel.SLOT_FLAT_SMALL);
+			bool isMed = (cfgEntry.m_eLabel == EEditableEntityLabel.SLOT_FLAT_MEDIUM);
+			if (!isSmall && !isMed)
+				continue;
+
+			int rowCount = cfgEntry.m_mMatrix.GetRowIcs().Count();
+			for (int i = 0; i < rowCount; i++)
+			{
+				float x = cfgEntry.m_mMatrix.GetRowIcs()[i];
+				if (x < mins[0] || x > maxs[0])
+					continue;
+
+				float z = cfgEntry.m_mMatrix.GetColIcs()[i];
+				if (z < mins[2] || z > maxs[2])
+					continue;
+
+				vector v = Vector(x, cfgEntry.m_mMatrix.GetData()[i], z);
+				if (!m_pLocation.m_Area.IsPointInArea(v))
+					continue;
+
+				if (isSmall)
+					flatSmallSlots.Insert(v);
+				else
+					flatMedSlots.Insert(v);
+			}
+		}
+
+		// 1. Tente de bivouac (faction ennemie ou repli FIA)
+		array<ResourceName> tentEntries = {};
+		array<Faction> factionsToConsider = {enemyFaction, factionManager.GetFactionByKey("FIA")};
+		foreach (Faction faction : factionsToConsider)
+		{
+			if (!faction)
+				continue;
+
+			factionManager.GetFactionEntityListWithLabel(faction, EEntityCatalogType.COMPOSITION, EEditableEntityLabel.KSC_TRAIT_TENT, tentEntries);
+			if (!tentEntries.IsEmpty())
+				break;
+		}
+
+		vector tentPos = vector.Zero;
+		bool hasTent = false;
+		if (!tentEntries.IsEmpty())
+		{
+			vector rawSlot;
+			bool gotSlot = false;
+			if (!flatSmallSlots.IsEmpty())
+			{
+				rawSlot = flatSmallSlots.GetRandomElement();
+				gotSlot = true;
+			}
+			else if (!flatMedSlots.IsEmpty())
+			{
+				rawSlot = flatMedSlots.GetRandomElement();
+				gotSlot = true;
+			}
+
+			if (gotSlot)
+			{
+				float dir = rawSlot[1] + 90.0 * Math.RandomInt(0, 4);
+				tentPos = Vector(rawSlot[0], SCR_TerrainHelper.GetTerrainY(rawSlot), rawSlot[2]);
+				m_aBivouacPrefabs.Insert(tentEntries.GetRandomElement());
+				m_aBivouacPositions.Insert(tentPos);
+				m_aBivouacDirs.Insert(dir);
+				hasTent = true;
+			}
+		}
+
+		// 2. Petite fortification d'appui (systématique si pas de tente, ou en bonus sur les FOB)
+		bool wantFort = (!hasTent || style == COE_EWDGWildernessStyle.FOB_FORTIFIED);
+		if (!wantFort)
+			return;
+
+		array<ResourceName> fortEntries = {};
+		factionManager.GetFactionEntityListWithLabels(enemyFaction, EEntityCatalogType.COMPOSITION,
+			includedLabels: {EEditableEntityLabel.SLOT_FLAT_SMALL, EEditableEntityLabel.TRAIT_FORTIFICATION},
+			excludedLabels: {EEditableEntityLabel.TRAIT_MORTAR},
+		fortEntries);
+
+		if (fortEntries.IsEmpty())
+			return;
+
+		array<vector> candidateSlots = {};
+		foreach (vector s : flatSmallSlots)
+		{
+			if (!hasTent || vector.DistanceSqXZ(s, tentPos) >= 256.0) // >= 16 m de la tente
+				candidateSlots.Insert(s);
+		}
+		if (candidateSlots.IsEmpty())
+		{
+			foreach (vector s : flatMedSlots)
+			{
+				if (!hasTent || vector.DistanceSqXZ(s, tentPos) >= 256.0)
+					candidateSlots.Insert(s);
+			}
+		}
+
+		if (candidateSlots.IsEmpty())
+			return;
+
+		vector fortRaw = candidateSlots.GetRandomElement();
+		float fortDir = fortRaw[1] + 90.0 * Math.RandomInt(0, 4);
+		vector fortPos = Vector(fortRaw[0], SCR_TerrainHelper.GetTerrainY(fortRaw), fortRaw[2]);
+
+		m_aBivouacPrefabs.Insert(fortEntries.GetRandomElement());
+		m_aBivouacPositions.Insert(fortPos);
+		m_aBivouacDirs.Insert(fortDir);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void ClearTreesNearPosition(vector pos, float radius)
+	{
+		array<IEntity> trees = {};
+		KSC_WorldTools.GetEntitiesByType(trees, Tree, KSC_CircleArea(pos, radius));
+		if (trees.IsEmpty())
+			return;
+
+		array<EntityID> treeIDs = {};
+		treeIDs.Reserve(trees.Count());
+		foreach (IEntity tree : trees)
+		{
+			if (tree)
+				treeIDs.Insert(tree.GetID());
+		}
+
+		ACE_LoadtimeEntityManager entityManager = ACE_LoadtimeEntityManager.GetInstance();
+		if (entityManager)
+			entityManager.DeleteEntitiesByIdGlobal(treeIDs);
 	}
 
 	//------------------------------------------------------------------------------------------------

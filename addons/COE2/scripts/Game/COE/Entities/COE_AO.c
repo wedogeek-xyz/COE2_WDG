@@ -68,18 +68,28 @@ class COE_AO : KSC_AO
 			return;
 		}
 		
-		SetUpFortifications();
+		COE_EWDGWildernessStyle campStyle = COE_EWDGWildernessStyle.LIGHT_CAMP;
+		bool isWilderness = (m_pGameMode && m_Params && m_pGameMode.IsWildernessLocation(m_Params.GetLocation(), campStyle));
+
+		if (isWilderness)
+			SetUpWildernessCamp(campStyle);
+		else
+			SetUpFortifications();
+
 		SetUpRoadBlocks();
 		SetUpSnipers();
 		SetUpDefenders();
 		SetUpPatrols();
-		SetUpArmedVehicles();
+		SetUpArmedVehicles(isWilderness, campStyle);
 		SetUpMortars();
 		
-		SetUpCivlianVehicles();
-		
-		if (m_pGameMode.CiviliansEnabled())
-			SetUpCivilians();
+		if (!isWilderness)
+		{
+			SetUpCivlianVehicles();
+			
+			if (m_pGameMode.CiviliansEnabled())
+				SetUpCivilians();
+		}
 
 		DRO_SpawnPhysicalIntel();
 	}
@@ -336,6 +346,141 @@ class COE_AO : KSC_AO
 		}
 	}
 	
+	//------------------------------------------------------------------------------------------------
+	//! Construit un avant-poste fortifié (FOB) ou un camp léger/bivouac sur une zone hors villes.
+	void SetUpWildernessCamp(COE_EWDGWildernessStyle style)
+	{
+		int tentCount = Math.RandomIntInclusive(1, 2);
+		int fortCount = Math.RandomIntInclusive(1, 2);
+		array<EEditableEntityLabel> fortLabels = {
+			EEditableEntityLabel.SLOT_FLAT_SMALL,
+			EEditableEntityLabel.SLOT_FLAT_MEDIUM
+		};
+
+		if (style == COE_EWDGWildernessStyle.FOB_FORTIFIED)
+		{
+			tentCount = Math.RandomIntInclusive(2, 3);
+			fortCount = Math.RandomIntInclusive(4, 6);
+			fortLabels = {
+				EEditableEntityLabel.SLOT_FLAT_LARGE,
+				EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+				EEditableEntityLabel.SLOT_FLAT_SMALL
+			};
+		}
+
+		int tentsSpawned = 0;
+		for (int i = 0; i < tentCount; i++)
+		{
+			IEntity tent = SpawnCampTentInFlatSlot();
+			if (!tent)
+				break;
+
+			vector tentPos = tent.GetOrigin();
+			AddPositionToDefend(tentPos);
+			AddEnemyPositionToReveal(tentPos);
+			tentsSpawned++;
+		}
+
+		int fortsSpawned = 0;
+		while (fortsSpawned < fortCount && !fortLabels.IsEmpty())
+		{
+			EEditableEntityLabel label = fortLabels.GetRandomElement();
+			array<ResourceName> entries = {};
+			m_pFactionManager.GetFactionEntityListWithLabels(m_pFactionManager.GetEnemyFaction(), EEntityCatalogType.COMPOSITION,
+				includedLabels: {label, EEditableEntityLabel.TRAIT_FORTIFICATION},
+				excludedLabels: {EEditableEntityLabel.TRAIT_MORTAR},
+			entries);
+
+			if (entries.IsEmpty())
+			{
+				fortLabels.RemoveItem(label);
+				continue;
+			}
+
+			IEntity structure = SpawnInRandomFlatSlot(entries.GetRandomElement(), label);
+			if (!structure)
+			{
+				fortLabels.RemoveItem(label);
+				continue;
+			}
+
+			m_aEnemyPositionsToReveal.Insert(structure.GetOrigin());
+			SpawnTurretOccupants(structure);
+			SpawnSmartInteractionOccupants(structure);
+			fortsSpawned++;
+		}
+
+		string styleLabel = "Camp leger";
+		if (style == COE_EWDGWildernessStyle.FOB_FORTIFIED)
+			styleLabel = "FOB fortifie";
+
+		Print(string.Format("[COE_WDG] Camp hors ville construit (%1) : %2 tente(s), %3 fortification(s).", styleLabel, tentsSpawned, fortsSpawned), LogLevel.NORMAL);
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Fait apparaître une tente ennemie (ou FIA en repli) sur un slot plat disponible.
+	IEntity SpawnCampTentInFlatSlot()
+	{
+		if (!m_pFactionManager)
+			return null;
+
+		array<ResourceName> entries = {};
+		array<Faction> factionsToConsider = {m_pFactionManager.GetEnemyFaction(), m_pFactionManager.GetFactionByKey("FIA")};
+		foreach (Faction faction : factionsToConsider)
+		{
+			if (!faction)
+				continue;
+
+			m_pFactionManager.GetFactionEntityListWithLabel(faction, EEntityCatalogType.COMPOSITION, EEditableEntityLabel.KSC_TRAIT_TENT, entries);
+			if (!entries.IsEmpty())
+				break;
+		}
+
+		if (entries.IsEmpty())
+			return null;
+
+		array<EEditableEntityLabel> slotLabels = {
+			EEditableEntityLabel.SLOT_FLAT_SMALL,
+			EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+			EEditableEntityLabel.SLOT_FLAT_LARGE
+		};
+
+		foreach (EEditableEntityLabel label : slotLabels)
+		{
+			IEntity structure = SpawnInRandomFlatSlot(entries.GetRandomElement(), label, false);
+			if (structure)
+				return structure;
+		}
+
+		return null;
+	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Retourne une position de repli dégagée sur terrain plat pour les tâches sans bâtiment ni tente.
+	bool GetRandomCampFallbackPos(out vector pos)
+	{
+		array<EEditableEntityLabel> slotLabels = {
+			EEditableEntityLabel.SLOT_FLAT_SMALL,
+			EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+			EEditableEntityLabel.SLOT_FLAT_LARGE
+		};
+
+		foreach (EEditableEntityLabel label : slotLabels)
+		{
+			if (GetRandomTerrainSlot(pos, label, true))
+			{
+				pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
+				return true;
+			}
+		}
+
+		pos = GetOrigin();
+		pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
+		SCR_WorldTools.FindEmptyTerrainPosition(pos, pos, 25);
+		pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
+		return true;
+	}
+
 	//------------------------------------------------------------------------------------------------
 	//! --- To Do: Refactor duplicate code from SetUpRoadBlocks
 	void SetUpFortifications()
@@ -599,7 +744,7 @@ class COE_AO : KSC_AO
 	}
 	
 	//------------------------------------------------------------------------------------------------
-	void SetUpArmedVehicles()
+	void SetUpArmedVehicles(bool isWilderness = false, COE_EWDGWildernessStyle campStyle = COE_EWDGWildernessStyle.LIGHT_CAMP)
 	{
 		// Only include cars if no tanks or APCs are available
 		array<ResourceName> entries = {};
@@ -619,11 +764,15 @@ class COE_AO : KSC_AO
 		if (entries.IsEmpty())
 			return;
 		
-		for (int i = 0; i < m_pGameMode.GetEnemyArmedVehicleCount(); i++)
+		int targetCount = m_pGameMode.GetEnemyArmedVehicleCount();
+		if (isWilderness && campStyle == COE_EWDGWildernessStyle.LIGHT_CAMP)
+			targetCount = Math.Min(1, targetCount);
+
+		for (int i = 0; i < targetCount; i++)
 		{
 			vector pos;
 			float rotation;
-			if (!GetRandomParkingSlot(pos, rotation))
+			if (!GetRandomVehicleSpawnPos(pos, rotation))
 				return;
 			
 			IEntity vehicle = KSC_GameTools.SpawnVehiclePrefab(entries.GetRandomElement(), pos, rotation);
@@ -773,6 +922,51 @@ class COE_AO : KSC_AO
 		
 		return false;
 	}
+
+	//------------------------------------------------------------------------------------------------
+	//! Recherche une place de stationnement routière, avec repli sur un slot plat (champs / FOB).
+	bool GetRandomVehicleSpawnPos(out vector pos, out float rotation, bool blockSlots = true)
+	{
+		if (GetRandomParkingSlot(pos, rotation, blockSlots))
+			return true;
+
+		array<EEditableEntityLabel> flatLabels = {
+			EEditableEntityLabel.SLOT_FLAT_MEDIUM,
+			EEditableEntityLabel.SLOT_FLAT_LARGE,
+			EEditableEntityLabel.SLOT_FLAT_SMALL
+		};
+
+		foreach (EEditableEntityLabel label : flatLabels)
+		{
+			if (!GetRandomTerrainSlot(pos, label, blockSlots))
+				continue;
+
+			rotation = pos[1] + 90 * Math.RandomInt(0, 4);
+			pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
+			SCR_WorldTools.FindEmptyTerrainPosition(pos, pos, 6);
+			pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
+
+			array<IEntity> trees = {};
+			KSC_WorldTools.GetEntitiesByType(trees, Tree, KSC_CircleArea(pos, 6));
+			if (!trees.IsEmpty())
+			{
+				array<EntityID> treeIDs = {};
+				treeIDs.Reserve(trees.Count());
+				foreach (IEntity tree : trees)
+				{
+					treeIDs.Insert(tree.GetID());
+				}
+
+				ACE_LoadtimeEntityManager entityManager = ACE_LoadtimeEntityManager.GetInstance();
+				if (entityManager)
+					entityManager.DeleteEntitiesByIdGlobal(treeIDs);
+			}
+
+			return true;
+		}
+
+		return false;
+	}
 	
 	//------------------------------------------------------------------------------------------------
 	SCR_AIGroup SpawnGroupPrefab(ResourceName prefabName, vector pos)
@@ -914,6 +1108,8 @@ class COE_AO : KSC_AO
 		 
 		pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
 		IEntity structure = KSC_GameTools.SpawnStructurePrefab(prefabName, pos, dir);
+		if (!structure)
+			return null;
 		
 		float radius;
 		s_mSlotRadii.Find(slotLabel, radius);
@@ -975,6 +1171,8 @@ class COE_AO : KSC_AO
 		
 		pos[1] = SCR_TerrainHelper.GetTerrainY(pos);
 		IEntity structure = KSC_GameTools.SpawnStructurePrefab(prefabName, pos, dir);
+		if (!structure)
+			return null;
 		AddEntity(structure);
 		return structure;
 	}
@@ -1346,6 +1544,28 @@ class COE_AO : KSC_AO
 					pt.GetWorldTransform(transform);
 					positions.Insert(transform[3]);
 				}
+			}
+		}
+
+		// Repli camp en pleine nature : autour des tentes et fortifications de l'AO
+		if (positions.IsEmpty())
+		{
+			foreach (vector campPos : m_aPositionsToDefend)
+			{
+				float angle = Math.RandomFloat(0, Math.PI2);
+				float dist = Math.RandomFloat(1.0, 2.5);
+				vector p = campPos + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+				p[1] = SCR_TerrainHelper.GetTerrainY(p);
+				positions.Insert(p);
+			}
+
+			foreach (vector fortPos : m_aEnemyPositionsToReveal)
+			{
+				float angle = Math.RandomFloat(0, Math.PI2);
+				float dist = Math.RandomFloat(1.0, 2.5);
+				vector p = fortPos + Vector(Math.Cos(angle) * dist, 0, Math.Sin(angle) * dist);
+				p[1] = SCR_TerrainHelper.GetTerrainY(p);
+				positions.Insert(p);
 			}
 		}
 	}
